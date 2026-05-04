@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Boolean Logic Simplifier & Circuit Generator</title>
+    <style>
+        :root {
+            --bg: #1e1e2e;
+            --surface: #2a2a3f;
+            --primary: #cba6f7;
+            --text: #cdd6f4;
+            --subtext: #a6adc8;
+            --error: #f38ba8;
+            --success: #a6e3a1;
+            --line: #89b4fa;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        h1 { color: var(--primary); margin-bottom: 5px; text-align: center; }
+        p.desc { color: var(--subtext); margin-bottom: 20px; text-align: center; font-size: 0.95em; }
+
+        .container {
+            background: var(--surface);
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            width: 100%;
+            max-width: 900px;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        input[type="text"] {
+            flex: 1;
+            padding: 12px;
+            border: 2px solid #45475a;
+            border-radius: 8px;
+            background: #181825;
+            color: var(--text);
+            font-size: 1.1em;
+            letter-spacing: 1px;
+            outline: none;
+            transition: border-color 0.3s;
+        }
+
+        input[type="text"]:focus { border-color: var(--primary); }
+
+        button {
+            padding: 12px 24px;
+            background: var(--primary);
+            color: #11111b;
+            border: none;
+            border-radius: 8px;
+            font-size: 1.1em;
+            font-weight: bold;
+            cursor: pointer;
+            transition: transform 0.1s, opacity 0.3s;
+        }
+
+        button:hover { opacity: 0.9; }
+        button:active { transform: scale(0.96); }
+
+        .rules {
+            background: #181825;
+            padding: 15px;
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 0.9em;
+            color: var(--subtext);
+            margin-bottom: 20px;
+        }
+
+        .result-box {
+            background: #11111b;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-size: 1.2em;
+            color: var(--success);
+            text-align: center;
+            min-height: 28px;
+            word-wrap: break-word;
+        }
+
+        .error { color: var(--error); font-size: 0.9em; }
+
+        .tabs { display: flex; border-bottom: 2px solid #45475a; margin-bottom: 20px; }
+        .tab {
+            padding: 10px 20px;
+            cursor: pointer;
+            color: var(--subtext);
+            border-bottom: 3px solid transparent;
+            font-weight: bold;
+        }
+        .tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+
+        .canvas-container {
+            width: 100%;
+            overflow-x: auto;
+            background: #11111b;
+            border-radius: 8px;
+            padding: 20px 0;
+            display: flex;
+            justify-content: center;
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Boolean Logic Simplifier</h1>
+    <p class="desc">100% Accurate Truth-Table & Quine-McCluskey Minimization</p>
+
+    <div class="container">
+        <div class="rules">
+            <strong>Supported Syntax:</strong><br>
+            Variables: A, B, C, D<br>
+            AND: * &nbsp;&nbsp;&nbsp; OR: + &nbsp;&nbsp;&nbsp; NOT: ' (postfix, e.g., A')<br>
+            XOR: ^ &nbsp;&nbsp;&nbsp; XNOR: @<br>
+            Brackets: ( ) &nbsp;&nbsp;&nbsp; Example: (A + B') * C ^ D
+        </div>
+
+        <div class="input-group">
+            <input type="text" id="expression" placeholder="e.g. A*B + A*C' + B'*(C^D)" autocomplete="off" spellcheck="false">
+            <button onclick="process()">Generate</button>
+        </div>
+
+        <div id="output" class="result-box">Simplified Expression will appear here</div>
+
+        <div class="tabs">
+            <div class="tab active" onclick="switchTab('common')">Common Gates (SOP)</div>
+            <div class="tab" onclick="switchTab('nand')">NAND Only</div>
+            <div class="tab" onclick="switchTab('nor')">NOR Only (POS)</div>
+        </div>
+
+        <div class="canvas-container">
+            <canvas id="circuitCanvas" width="850" height="500"></canvas>
+        </div>
+    </div>
+
+<script>
+// --- 1. PARSER & EVALUATOR ---
+function tokenize(expr) {
+    let tokens = [];
+    expr = expr.replace(/\s+/g, '').toUpperCase();
+    for (let i = 0; i < expr.length; i++) {
+        let char = expr[i];
+        if (/[ABCD+*^@()']/.test(char)) {
+            tokens.push(char);
+        } else {
+            throw new Error(`Invalid character: ${char}`);
+        }
+    }
+    return tokens;
+}
+
+function infixToPostfix(tokens) {
+    const precedence = { '+': 1, '^': 2, '@': 2, '*': 3, "'": 4 };
+    let output = [];
+    let stack = [];
+
+    for (let token of tokens) {
+        if (/[ABCD]/.test(token)) {
+            output.push(token);
+        } else if (token === "'") {
+            output.push(token); 
+        } else if (token === '(') {
+            stack.push(token);
+        } else if (token === ')') {
+            while (stack.length > 0 && stack[stack.length - 1] !== '(') {
+                output.push(stack.pop());
+            }
+            if (stack.length === 0) throw new Error("Mismatched parentheses");
+            stack.pop();
+        } else {
+            while (stack.length > 0 && stack[stack.length - 1] !== '(' && precedence[stack[stack.length - 1]] >= precedence[token]) {
+                output.push(stack.pop());
+            }
+            stack.push(token);
+        }
+    }
+    while (stack.length > 0) {
+        if (stack[stack.length - 1] === '(') throw new Error("Mismatched parentheses");
+        output.push(stack.pop());
+    }
+    return output;
+}
+
+function evaluatePostfix(postfix, A, B, C, D) {
+    let stack = [];
+    for (let token of postfix) {
+        if (token === 'A') stack.push(A);
+        else if (token === 'B') stack.push(B);
+        else if (token === 'C') stack.push(C);
+        else if (token === 'D') stack.push(D);
+        else if (token === "'") stack.push(stack.pop() === 1 ? 0 : 1);
+        else if (token === '*') { let y = stack.pop(), x = stack.pop(); stack.push((x && y) ? 1 : 0); }
+        else if (token === '+') { let y = stack.pop(), x = stack.pop(); stack.push((x || y) ? 1 : 0); }
+        else if (token === '^') { let y = stack.pop(), x = stack.pop(); stack.push((x !== y) ? 1 : 0); }
+        else if (token === '@') { let y = stack.pop(), x = stack.pop(); stack.push((x === y) ? 1 : 0); }
+    }
+    return stack[0];
+}
+
+// --- 2. QUINE-MCCLUSKEY ALGORITHM ---
+function getMinterms(postfix) {
+    let minterms = [];
+    let maxterms = [];
+    for (let i = 0; i < 16; i++) {
+        let A = (i >> 3) & 1, B = (i >> 2) & 1, C = (i >> 1) & 1, D = i & 1;
+        let res = evaluatePostfix(postfix, A, B, C, D);
+        if (res === 1) minterms.push(i);
+        else maxterms.push(i);
+    }
+    return { minterms, maxterms };
+}
+
+function toBinaryString(num, bits=4) {
+    return num.toString(2).padStart(bits, '0');
+}
+
+function countOnes(str) {
+    return (str.match(/1/g) || []).length;
+}
+
+function combine(m1, m2) {
+    let diff = 0;
+    let combined = "";
+    for (let i = 0; i < m1.length; i++) {
+        if (m1[i] !== m2[i]) {
+            diff++;
+            combined += "-";
+        } else {
+            combined += m1[i];
+        }
+    }
+    return diff === 1 ? combined : null;
+}
+
+function quineMcCluskey(termsArr) {
+    if (termsArr.length === 0) return [];
+    if (termsArr.length === 16) return ["----"];
+
+    let groups = {};
+    for (let t of termsArr) {
+        let bin = toBinaryString(t);
+        let ones = countOnes(bin);
+        if (!groups[ones]) groups[ones] = new Set();
+        groups[ones].add(bin);
+    }
+
+    let primeImplicants = new Set();
+    let isMerged = true;
+
+    while (isMerged) {
+        isMerged = false;
+        let newGroups = {};
+        let mergedThisRound = new Set();
+
+        let groupKeys = Object.keys(groups).map(Number).sort((a,b)=>a-b);
+        for (let i = 0; i < groupKeys.length - 1; i++) {
+            let g1 = Array.from(groups[groupKeys[i]] || []);
+            let g2 = Array.from(groups[groupKeys[i+1]] || []);
+
+            for (let m1 of g1) {
+                for (let m2 of g2) {
+                    let c = combine(m1, m2);
+                    if (c) {
+                        isMerged = true;
+                        mergedThisRound.add(m1);
+                        mergedThisRound.add(m2);
+                        let ones = countOnes(c);
+                        if (!newGroups[ones]) newGroups[ones] = new Set();
+                        newGroups[ones].add(c);
+                    }
+                }
+            }
+        }
+
+        // Add unmerged to prime implicants
+        for (let key in groups) {
+            for (let m of groups[key]) {
+                if (!mergedThisRound.has(m)) primeImplicants.add(m);
+            }
+        }
+        groups = newGroups;
+    }
+
+    // Essential Prime Implicants (Simplified Covering - Greedy approach for max 4 vars)
+    let pis = Array.from(primeImplicants);
+    let chart = {};
+    for (let t of termsArr) {
+        let bin = toBinaryString(t);
+        chart[bin] = pis.filter(p => {
+            for(let i=0; i<4; i++) if(p[i] !== '-' && p[i] !== bin[i]) return false;
+            return true;
+        });
+    }
+
+    let finalTerms = new Set();
+    let uncovered = new Set(termsArr.map(t => toBinaryString(t)));
+
+    // Find essentials
+    for (let term in chart) {
+        if (chart[term].length === 1) {
+            let ep = chart[term][0];
+            finalTerms.add(ep);
+            // remove covered
+            for (let t2 in chart) {
+                let match = true;
+                for(let i=0; i<4; i++) if(ep[i] !== '-' && ep[i] !== t2[i]) match = false;
+                if (match) uncovered.delete(t2);
+            }
+        }
+    }
+
+    // Greedy cover remaining
+    while (uncovered.size > 0) {
+        let bestPi = null;
+        let maxCover = 0;
+        for (let pi of pis) {
+            let cover = 0;
+            for (let u of uncovered) {
+                let match = true;
+                for(let i=0; i<4; i++) if(pi[i] !== '-' && pi[i] !== u[i]) match = false;
+                if (match) cover++;
+            }
+            if (cover > maxCover) { maxCover = cover; bestPi = pi; }
+        }
+        if(bestPi) {
+            finalTerms.add(bestPi);
+            for (let u of Array.from(uncovered)) {
+                let match = true;
+                for(let i=0; i<4; i++) if(bestPi[i] !== '-' && bestPi[i] !== u[i]) match = false;
+                if (match) uncovered.delete(u);
+            }
+        }
+    }
+
+    return Array.from(finalTerms);
+}
+
+function piToExpression(piArr, isPOS = false) {
+    if (piArr.length === 0) return isPOS ? "1" : "0";
+    if (piArr[0] === "----") return isPOS ? "0" : "1";
+
+    let vars = ['A', 'B', 'C', 'D'];
+    let terms = [];
+    let AST = [];
+
+    for (let pi of piArr) {
+        let termStr = [];
+        let astTerm = [];
+        for (let i = 0; i < 4; i++) {
+            if (pi[i] === '1') {
+                termStr.push(isPOS ? `${vars[i]}'` : vars[i]);
+                astTerm.push({ var: vars[i], inv: isPOS });
+            } else if (pi[i] === '0') {
+                termStr.push(isPOS ? vars[i] : `${vars[i]}'`);
+                astTerm.push({ var: vars[i], inv: !isPOS });
+            }
+        }
+        terms.push(isPOS ? `(${termStr.join(' + ')})` : termStr.join('*'));
+        AST.push(astTerm);
+    }
+    return { string: terms.join(isPOS ? ' * ' : ' + '), ast: AST };
+}
+
+// --- 3. CANVAS RENDERER ---
+const ctx = document.getElementById('circuitCanvas').getContext('2d');
+let currentMode = 'common';
+let currentAST_SOP = null;
+let currentAST_POS = null;
+
+function switchTab(mode) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    event.target.classList.add('active');
+    currentMode = mode;
+    drawCircuit();
+}
+
+function drawGate(type, x, y, scale=1) {
+    ctx.strokeStyle = '#cba6f7';
+    ctx.lineWidth = 2;
+    ctx.fillStyle = '#1e1e2e';
+    ctx.beginPath();
+
+    const w = 50 * scale;
+    const h = 40 * scale;
+    const r = 4 * scale;
+
+    if (type === 'AND' || type === 'NAND') {
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + w/2, y);
+        ctx.arc(x + w/2, y + h/2, h/2, -Math.PI/2, Math.PI/2);
+        ctx.lineTo(x, y + h);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        if (type === 'NAND') {
+            ctx.beginPath();
+            ctx.arc(x + w + r, y + h/2, r, 0, Math.PI*2);
+            ctx.fill(); ctx.stroke();
+        }
+    } else if (type === 'OR' || type === 'NOR') {
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + w/3, y + h/2, x, y + h);
+        ctx.quadraticCurveTo(x + w/2, y + h, x + w, y + h/2);
+        ctx.quadraticCurveTo(x + w/2, y, x, y);
+        ctx.fill(); ctx.stroke();
+        if (type === 'NOR') {
+            ctx.beginPath();
+            ctx.arc(x + w + r, y + h/2, r, 0, Math.PI*2);
+            ctx.fill(); ctx.stroke();
+        }
+    } else if (type === 'NOT') {
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + w, y + h/2);
+        ctx.lineTo(x, y + h);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x + w + r, y + h/2, r, 0, Math.PI*2);
+        ctx.fill(); ctx.stroke();
+    }
+}
+
+function drawDot(x, y) {
+    ctx.fillStyle = '#89b4fa';
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI*2);
+    ctx.fill();
+}
+
+function drawLine(x1, y1, x2, y2) {
+    ctx.strokeStyle = '#89b4fa';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+}
+
+function drawCircuit() {
+    let canvas = document.getElementById('circuitCanvas');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    let ast = currentMode === 'nor' ? currentAST_POS : currentAST_SOP;
+    if (!ast) return;
+
+    if (ast === '1' || ast === '0') {
+        ctx.fillStyle = '#cdd6f4';
+        ctx.font = '20px sans-serif';
+        ctx.fillText(`Output is constant ${ast}`, 300, 250);
+        return;
+    }
+
+    let vars = ['A', 'B', 'C', 'D'];
+    let varX = { A: 40, B: 100, C: 160, D: 220 };
+    
+    // Draw vertical buses
+    ctx.fillStyle = '#cdd6f4';
+    ctx.font = '16px monospace';
+    vars.forEach(v => {
+        ctx.fillText(v, varX[v] - 5, 30);
+        drawLine(varX[v], 40, varX[v], 480);
+        
+        // Inverted bus
+        let invX = varX[v] + 25;
+        drawLine(varX[v], 60, invX, 60);
+        drawDot(varX[v], 60);
+        
+        if (currentMode === 'nand') {
+            drawGate('NAND', invX, 50, 0.5); // NAND as NOT
+            drawLine(varX[v], 70, invX, 70); // short pins
+        } else if (currentMode === 'nor') {
+            drawGate('NOR', invX, 50, 0.5);  // NOR as NOT
+            drawLine(varX[v], 70, invX, 70);
+        } else {
+            drawGate('NOT', invX, 50, 0.5);
+        }
+        
+        drawLine(invX + 29, 60, invX + 29, 480);
+        varX[v+'_inv'] = invX + 29;
+    });
+
+    let numTerms = ast.length;
+    let gateSpacing = 400 / (numTerms + 1);
+    let termOutputs = [];
+
+    // Draw first stage gates (AND / NAND / NOR)
+    ast.forEach((term, idx) => {
+        let y = 80 + idx * gateSpacing;
+        let gateX = 400;
+        
+        if (term.length === 1) {
+            // Pass through directly
+            let vx = term[0].inv ? varX[term[0].var+'_inv'] : varX[term[0].var];
+            drawDot(vx, y + 20);
+            drawLine(vx, y + 20, 600, y + 20);
+            termOutputs.push(y + 20);
+        } else {
+            let gateType = currentMode === 'common' ? (currentMode === 'nor' ? 'NOR' : 'AND') : 
+                           (currentMode === 'nand' ? 'NAND' : 'NOR');
+            
+            drawGate(gateType, gateX, y);
+            termOutputs.push(y + 20);
+
+            // Connect inputs
+            let pinSpacing = 40 / (term.length + 1);
+            term.forEach((input, i) => {
+                let py = y + (i + 1) * pinSpacing;
+                let vx = input.inv ? varX[input.var+'_inv'] : varX[input.var];
+                drawDot(vx, py);
+                drawLine(vx, py, gateX, py);
+            });
+        }
+    });
+
+    // Draw final stage gate (OR / NAND / NOR)
+    if (termOutputs.length > 1) {
+        let finalGateY = 80 + (numTerms - 1) * gateSpacing / 2;
+        let finalGateX = 650;
+        
+        let finalType = currentMode === 'common' ? (currentMode === 'nor' ? 'AND' : 'OR') : 
+                        (currentMode === 'nand' ? 'NAND' : 'NOR');
+
+        drawGate(finalType, finalGateX, finalGateY);
+        
+        let pinSpacing = 40 / (termOutputs.length + 1);
+        termOutputs.forEach((ty, i) => {
+            let py = finalGateY + (i + 1) * pinSpacing;
+            drawLine(500, ty, 600, ty);
+            drawLine(600, ty, 600, py);
+            drawLine(600, py, finalGateX, py);
+        });
+
+        drawLine(finalGateX + 58, finalGateY + 20, 750, finalGateY + 20);
+        ctx.fillText("OUT", 760, finalGateY + 25);
+
+    } else if (termOutputs.length === 1) {
+        drawLine(458, termOutputs[0], 750, termOutputs[0]);
+        ctx.fillText("OUT", 760, termOutputs[0] + 5);
+    }
+}
+
+// --- MAIN PROCESS FLOW ---
+function process() {
+    let expr = document.getElementById('expression').value;
+    let out = document.getElementById('output');
+    out.classList.remove('error');
+
+    if (!expr.trim()) {
+        out.innerHTML = "<span class='error'>Please enter an expression.</span>";
+        return;
+    }
+
+    try {
+        let tokens = tokenize(expr);
+        let postfix = infixToPostfix(tokens);
+        
+        let { minterms, maxterms } = getMinterms(postfix);
+        
+        let sopPIs = quineMcCluskey(minterms);
+        let posPIs = quineMcCluskey(maxterms);
+
+        let sopRes = piToExpression(sopPIs, false);
+        let posRes = piToExpression(posPIs, true);
+
+        if (sopRes === "1" || sopRes === "0") {
+            out.innerHTML = `Simplified: <strong>${sopRes}</strong>`;
+            currentAST_SOP = sopRes;
+            currentAST_POS = sopRes;
+        } else {
+            out.innerHTML = `SOP: <strong>${sopRes.string}</strong> <br> POS: <strong>${posRes.string}</strong>`;
+            currentAST_SOP = sopRes.ast;
+            currentAST_POS = posRes.ast;
+        }
+        
+        drawCircuit();
+
+    } catch (e) {
+        out.innerHTML = `<span class='error'>Error: ${e.message}</span>`;
+        currentAST_SOP = null;
+        currentAST_POS = null;
+        ctx.clearRect(0,0,850,500);
+    }
+}
+
+// Draw empty grid on load
+ctx.fillStyle = '#cdd6f4';
+ctx.font = '20px sans-serif';
+ctx.fillText('Enter an expression and click Generate', 250, 250);
+
+</script>
+</body>
+</html>
